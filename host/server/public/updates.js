@@ -54,6 +54,15 @@ export function createUpdatesPage({ api, toast, busy, act, copy }) {
   panel.innerHTML = html(`<header class="page-header"><h1>客户端更新</h1><div class="page-actions"><button id="updates-refresh" class="icon-btn" type="button" aria-label="刷新">${icon('refresh')}</button></div></header>
     <div id="updates-platform-tabs" class="chips" role="tablist" aria-label="客户端平台">${platforms.map(([id, label], index) =>
       `<label class="chip"><input type="radio" name="updates-view-platform" value="${id}" ${index === 0 ? 'checked' : ''} /><span>${label}</span></label>`).join('')}</div>
+    <section class="section" id="updates-official-section">
+      <div class="section-head"><h2 class="section-title">官方升级服务</h2></div>
+      <div class="card">
+        <label class="row stack"><span class="row-copy"><span class="row-title">升级服务地址</span><span class="row-hint">填入 RokBot 维护者公布的地址，就能下载各端的正式安装包，并一键发布给已配对的设备。安装包只有通过内置公钥的签名校验才会被接受。</span></span>
+          <span class="row-control"><input id="updates-official-url" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://" /><button id="updates-official-save" class="btn" type="button">保存并检查</button></span></label>
+        <div id="updates-official-release"></div>
+      </div>
+      <div class="actions"><span id="updates-official-status" class="status-text" role="status"></span><button id="updates-official-import" class="btn btn-primary" type="button" hidden>全部导入并发布</button></div>
+    </section>
     <form id="updates-publish-form" class="sections">
       <section class="section">
         <div class="section-head"><h2 class="section-title">上传并发布新版本</h2></div>
@@ -102,6 +111,7 @@ export function createUpdatesPage({ api, toast, busy, act, copy }) {
 
   let activePlatform = 'android';
   let overview = null;
+  let official = null;
   let uploadedArtifact = null;
   let uploadedAsar = null;
 
@@ -243,15 +253,75 @@ export function createUpdatesPage({ api, toast, busy, act, copy }) {
     $('#updates-key-pem').textContent = key.publicKeyPem;
   }
 
+  function renderOfficial() {
+    const root = $('#updates-official-release');
+    const status = $('#updates-official-status');
+    const importAll = $('#updates-official-import');
+    const urlInput = $('#updates-official-url');
+    root.replaceChildren();
+    importAll.hidden = true;
+    if (!official) { status.textContent = ''; return; }
+    if (document.activeElement !== urlInput) urlInput.value = official.url ?? '';
+    if (!official.ready) {
+      status.textContent = t('此 Host 没有内置升级服务的签名公钥，无法使用升级服务');
+      return;
+    }
+    status.textContent = official.lastError
+      ? t(official.lastError)
+      : official.checkedAt ? t('上次检查 · {0}', date(official.checkedAt)) : '';
+    const release = official.release;
+    if (!release) {
+      if (official.url && !official.lastError) root.append(empty(t('尚未检查更新'), t('点击「保存并检查」读取最新的正式版本。')));
+      return;
+    }
+    const pending = release.artifacts.filter(entry => entry.role === 'update' && !entry.imported);
+    importAll.hidden = pending.length === 0;
+    for (const entry of release.artifacts) {
+      const badges = [badge(entry.target), badge(formatSize(entry.size))];
+      if (entry.imported) badges.push(badge(t('已发布到此 Host'), 'success'));
+      else if (entry.role === 'download') badges.push(badge(t('仅下载')));
+      const download = node('a', 'btn btn-sm', t('下载'));
+      download.href = entry.downloadUrl;
+      download.rel = 'noopener';
+      download.target = '_blank';
+      const actions = [download];
+      if (entry.role === 'update' && !entry.imported) {
+        const importBtn = node('button', 'btn btn-sm', t('导入并发布'));
+        importBtn.type = 'button';
+        importBtn.onclick = () => importOfficial(importBtn, [entry.id]);
+        actions.push(importBtn);
+      }
+      root.append(item({
+        icon: 'package',
+        title: `${entry.version} · ${entry.filename}`,
+        badges,
+        meta: [`${t('正式版本')} ${release.release} · ${date(release.publishedAt)}`, `SHA-256 ${entry.sha256}`],
+        actions,
+      }));
+    }
+  }
+
+  function importOfficial(button, ids) {
+    return busy(button, async () => {
+      official = await api('/admin/api/updates/official/import', { method: 'POST', body: ids ? { ids } : {} });
+      toast(t('已导入并发布，已配对的设备会收到更新'));
+      await load();
+    }).catch(async error => {
+      toast(error.message, true);
+      await load().catch(() => {});
+    });
+  }
+
   function renderAll() {
     refreshDeltaCandidates();
+    renderOfficial();
     renderReleases();
     renderIosSection();
     renderSigningKey();
   }
 
   async function load() {
-    overview = await api('/admin/api/updates');
+    [overview, official] = await Promise.all([api('/admin/api/updates'), api('/admin/api/updates/official')]);
     renderAll();
   }
 
@@ -390,6 +460,21 @@ export function createUpdatesPage({ api, toast, busy, act, copy }) {
     });
   };
 
+  $('#updates-official-save').onclick = () => {
+    const button = $('#updates-official-save');
+    busy(button, async () => {
+      official = await api('/admin/api/updates/official', { method: 'PUT', body: { url: $('#updates-official-url').value.trim() } });
+      if (official.url && official.ready) official = await api('/admin/api/updates/official/check', { method: 'POST', body: {} });
+      toast(official.url ? t('升级服务地址已保存') : t('已清除升级服务地址'));
+      renderOfficial();
+    }).catch(async error => {
+      toast(error.message, true);
+      official = await api('/admin/api/updates/official').catch(() => official);
+      renderOfficial();
+    });
+  };
+  $('#updates-official-import').onclick = () => importOfficial($('#updates-official-import'));
+
   $('#updates-refresh').onclick = () => act($('#updates-refresh'), load);
   $('#updates-copy-spki').onclick = () => overview?.signingKey && copy(overview.signingKey.publicKeySpkiBase64);
   $('#updates-copy-pem').onclick = () => overview?.signingKey && copy(overview.signingKey.publicKeyPem);
@@ -400,6 +485,7 @@ export function createUpdatesPage({ api, toast, busy, act, copy }) {
     load,
     reset() {
       overview = null;
+      official = null;
       uploadedArtifact = null;
       uploadedAsar = null;
       publishBtn.disabled = true;

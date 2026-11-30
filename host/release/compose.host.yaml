@@ -22,6 +22,8 @@ services:
       ROKBOT_TTS_VOICE: ${ROKBOT_TTS_VOICE:-}
       ROKBOT_TTS_FORMAT: ${ROKBOT_TTS_FORMAT:-}
       ROKBOT_UPDATE_DIR: ${ROKBOT_UPDATE_DIR:-/data/updates}
+      ROKBOT_UPDATE_SERVICE_URL: ${ROKBOT_UPDATE_SERVICE_URL:-}
+      ROKBOT_UPDATE_SERVICE_PUBLIC_KEY: ${ROKBOT_UPDATE_SERVICE_PUBLIC_KEY:-}
       TZ: ${TZ:-Asia/Singapore}
     volumes:
       - host-data:/data

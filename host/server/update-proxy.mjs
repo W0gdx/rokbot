@@ -74,7 +74,7 @@ async function tryServeLocalMirror(target, method, updateDir, response) {
   return true;
 }
 
-async function requestStream({ target, selectedAddress, method, signal, redirects = 3, allowOrigin, lookupImpl }) {
+export async function requestStream({ target, selectedAddress, method, signal, redirects = 3, allowOrigin, lookupImpl }) {
   const upstream = await new Promise((resolve, reject) => {
     const client = target.protocol === 'https:' ? https : http;
     const req = client.request(
