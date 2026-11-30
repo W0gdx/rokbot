@@ -64,10 +64,11 @@ const args = process.argv.slice(2);
 const arg = name => { const index = args.indexOf(name); return index >= 0 ? args[index + 1] : null; };
 if (args.includes('--help')) {
   const [recommended, ...older] = releases;
-  console.log(`node patchers/desktop/patch.mjs [--source <原版.app或.dmg>] [--version <${releases.join('|')}>] [--output <新.app>] [--backup <原版备份.app>] [--identity <auto|证书名称或SHA1|->] [--app-version <x.y.z>] [--update-url <URL> (--update-public-key <SPKI Base64|PEM> | --update-public-key-file <文件>)] [--verify-only]
+  console.log(`node patchers/desktop/patch.mjs [--source <原版.app或.dmg>] [--version <${releases.join('|')}>] [--output <新.app>] [--backup <原版备份.app>] [--identity <auto|证书名称或SHA1|->] [--app-version <x.y.z>] [--update-url <URL> (--update-public-key <SPKI Base64|PEM> | --update-public-key-file <文件>)] [--secure-timestamp] [--verify-only]
 推荐官方 ${recommended}；${older.length ? `${older.join('、')} 是回退版本，${recommended} 用不了时再用。` : ''}省略 --source 时自动下载指定版本原版。
 --app-version 设置 RokBot 对外版本号（package.json 与 Info.plist），不低于官方输入版本；默认与官方版本相同。
---update-url / --update-public-key / --update-public-key-file 为客户端启用签名验证的自动更新。`);
+--update-url / --update-public-key / --update-public-key-file 为客户端启用签名验证的自动更新。
+--secure-timestamp 用于准备公证的正式版：签名时向 Apple 申请安全时间戳，并为全部可执行文件启用 Hardened Runtime；需要 Developer ID Application 证书和网络。`);
   process.exit(0);
 }
 const updateConfig = await resolveDesktopUpdateConfig(args);
@@ -80,6 +81,10 @@ const output = path.resolve(arg('--output') ?? path.join(root, 'output.noindex/R
 const backup = path.resolve(arg('--backup') ?? path.join(root, 'backup.noindex/RokBot.app'));
 let signingIdentity = arg('--identity') ?? '-';
 let signingKind = signingIdentity === '-' ? 'ad-hoc' : 'certificate';
+// Notarization needs a secure timestamp and the hardened runtime on every executable; local builds need neither.
+const secureTimestamp = args.includes('--secure-timestamp');
+if (secureTimestamp && signingIdentity === '-') throw new Error('--secure-timestamp 需要用 --identity 指定 Developer ID Application 证书。');
+const timestampFlag = secureTimestamp ? '--timestamp' : '--timestamp=none';
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const hash = async filename => sha(await readFile(filename));
 const exists = async filename => { try { await stat(filename); return true; } catch (error) { if (error.code === 'ENOENT') return false; throw error; } };
@@ -109,6 +114,7 @@ if (signingIdentity === 'auto') {
   if (!selected) throw new Error('没有可用的 Apple Development 或 Developer ID Application 签名证书。');
   signingIdentity = selected[1];
   signingKind = selected[2].startsWith('Developer ID Application:') ? 'Developer ID Application' : 'Apple Development';
+  if (secureTimestamp && signingKind !== 'Developer ID Application') throw new Error('--secure-timestamp 需要 Developer ID Application 证书，Apple Development 证书签名的应用无法公证。');
 }
 const temporary = await mkdtemp(path.join(os.tmpdir(), 'rokbot-desktop-patch-'));
 let mounted = false, createdOutput = false;
@@ -214,7 +220,7 @@ try {
     if (signingIdentity !== '-') {
       const probe = path.join(temporary, 'signing-probe');
       await cp('/usr/bin/true', probe);
-      run('codesign', ['--force', '--sign', signingIdentity, '--timestamp=none', probe]);
+      run('codesign', ['--force', '--sign', signingIdentity, timestampFlag, probe]);
       const signature = spawnSync('codesign', ['-d', '--verbose=4', probe], { encoding: 'utf8' });
       const teamId = signature.stderr.match(/^TeamIdentifier=([A-Z0-9]{10})$/m)?.[1];
       if (signature.status !== 0 || !teamId) throw new Error('无法读取签名证书的 Team ID。');
@@ -233,8 +239,8 @@ try {
     // explicitly use 16 KiB pages for arm64 builds to match Apple Silicon.
     const signPageSize = supported.architecture === 'arm64' ? ['--pagesize', '16384'] : [];
     for (const filename of (await nativeFiles(path.join(output, 'Contents'))).sort((a, b) => b.length - a.length))
-      run('codesign', ['--force', '--sign', signingIdentity, '--timestamp=none', ...signPageSize, filename], { timeout: 120000 });
-    run('codesign', ['--force', '--deep', '--sign', signingIdentity, '--options', 'runtime', '--timestamp=none', ...signPageSize, '--entitlements', entitlements, output], { timeout: 120000 });
+      run('codesign', ['--force', '--sign', signingIdentity, ...(secureTimestamp ? ['--options', 'runtime'] : []), timestampFlag, ...signPageSize, filename], { timeout: 120000 });
+    run('codesign', ['--force', '--deep', '--sign', signingIdentity, '--options', 'runtime', timestampFlag, ...signPageSize, '--entitlements', entitlements, output], { timeout: 120000 });
     run('codesign', ['--verify', '--deep', '--strict', output]);
     if (await hash(asarPath) !== asarSha256) throw new Error('原版文件意外变化。');
     const iconVerification = await verifyRokBotIcons({
